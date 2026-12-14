@@ -5,10 +5,15 @@ from urllib.parse import urlencode
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+# Logica pura da Yampi (sem Flask e sem banco) fica em yampi_utils.py,
+# para dar para testar sem subir o app. Ver docs/fase1-yampi.md.
+from yampi_utils import parse_yampi_order, verify_yampi_signature
+
 app = Flask(__name__)
 DATABASE_URL    = os.environ.get("DATABASE_URL", "")
 DASHBOARD_TOKEN = os.environ.get("DASHBOARD_TOKEN", "veritas2026")
 THEMEMBERS_TOKEN= os.environ.get("THEMEMBERS_TOKEN", "")
+YAMPI_WEBHOOK_SECRET = os.environ.get("YAMPI_WEBHOOK_SECRET", "")
 BASE_URL        = os.environ.get("BASE_URL", "https://performance.programagestarbem.com.br")
 
 # ── Banco ─────────────────────────────────────────────────────────────────────
@@ -38,6 +43,51 @@ def init_db():
                     payload_raw   TEXT,
                     criado_em     TIMESTAMP DEFAULT NOW()
                 )
+            """)
+            # Fase 1 (Yampi / Sublimando): colunas novas. CREATE TABLE
+            # IF NOT EXISTS nao adiciona coluna em tabela que ja existe,
+            # por isso o ALTER abaixo e obrigatorio para bancos antigos.
+            cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS fbclid TEXT")
+            cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS ad_id TEXT")
+            cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS order_created_at TIMESTAMP")
+            cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS atualizado_em TIMESTAMP")
+            # Upsert da Yampi: um pedido, uma linha. O indice parcial
+            # so vale para plataforma='yampi', entao nao quebra as
+            # linhas antigas de kiwify/themembers, que podem ter
+            # order_id repetido.
+            cur.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_vendas_yampi_order
+                ON vendas (plataforma, order_id)
+                WHERE plataforma = 'yampi' AND order_id <> '' AND order_id IS NOT NULL
+            """)
+            # Fase 2 (desenho pronto, sem sincronizacao nesta fase):
+            # gasto do Meta por dia / conta / campanha / conjunto / anuncio.
+            # A sincronizacao (Meta Ads API -> esta tabela) ainda nao existe.
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS ads_spend (
+                    id              SERIAL PRIMARY KEY,
+                    data            DATE NOT NULL,
+                    ad_account_id   TEXT,
+                    ad_account_name TEXT,
+                    campaign_id     TEXT,
+                    campaign_name   TEXT,
+                    adset_id        TEXT,
+                    adset_name      TEXT,
+                    ad_id           TEXT,
+                    ad_name         TEXT,
+                    gasto           NUMERIC(12,2) DEFAULT 0,
+                    impressoes      BIGINT DEFAULT 0,
+                    cliques         BIGINT DEFAULT 0,
+                    vendas_meta     INTEGER DEFAULT 0,
+                    receita_meta    NUMERIC(12,2) DEFAULT 0,
+                    criado_em       TIMESTAMP DEFAULT NOW(),
+                    atualizado_em   TIMESTAMP DEFAULT NOW()
+                )
+            """)
+            cur.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_ads_spend_dia_anuncio
+                ON ads_spend (data, ad_account_id, ad_id)
+                WHERE ad_id <> '' AND ad_id IS NOT NULL
             """)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS links (
@@ -228,6 +278,101 @@ def webhook_kiwify():
         app.logger.error(f"Erro webhook kiwify: {e}")
         return jsonify({"ok": False, "erro": str(e)}), 500
 
+# ── Webhook Yampi (Sublimando) — Fase 1 ──────────────────────────────────────
+# Documentacao do payload em docs/fase1-yampi.md e em yampi_utils.py.
+# Resumo: POST com {"event", "time", "merchant", "resource": {...}}.
+# resource.number e o numero do pedido (order_id); resource.value_total
+# ja vem em reais (NAO dividir por 100); UTMs em resource.utm_* e/ou
+# em resource.metadata.data [{key, value}]. Assinatura HMAC-SHA256
+# do corpo bruto no header x-yampi-hmac-sha256, segredo em
+# YAMPI_WEBHOOK_SECRET. Sem segredo configurado, registra aviso e
+# aceita (mesmo modo debug que ja existe no webhook da TheMembers);
+# com segredo, assinatura errada volta 401.
+# Upsert por (plataforma='yampi', order_id): o mesmo pedido pode
+# chegar varias vezes (criado -> pago -> reembolsado) e nao pode
+# virar varias vendas. Status de entrega (enviado, entregue) nao
+# sobrescreve um "pago" — ver yampi_utils.map_yampi_status.
+
+@app.route("/webhook/yampi", methods=["POST"])
+def webhook_yampi():
+    try:
+        raw_body = request.get_data()
+        if YAMPI_WEBHOOK_SECRET:
+            assinatura = request.headers.get("x-yampi-hmac-sha256", "")
+            if not verify_yampi_signature(raw_body, assinatura, YAMPI_WEBHOOK_SECRET):
+                app.logger.warning("Yampi: assinatura HMAC invalida")
+                return jsonify({"ok": False, "erro": "assinatura invalida"}), 401
+        else:
+            app.logger.warning("Yampi: YAMPI_WEBHOOK_SECRET nao configurado, aceitando sem validar assinatura")
+
+        body = request.get_json(force=True) or {}
+        try:
+            pedido = parse_yampi_order(body)
+        except ValueError as e:
+            # cart.reminder nao e pedido: ignora sem gravar, responde 200
+            # para a Yampi nao ficar reenviando. Sem order_id: 400.
+            if "cart.reminder" in str(e):
+                return jsonify({"ok": True, "ignorado": "cart.reminder"}), 200
+            return jsonify({"ok": False, "erro": str(e)}), 400
+
+        with get_db() as conn:
+            with conn.cursor() as cur:
+                # Se o status novo nao for financeiro (ex.: enviado),
+                # mantem o status que ja estava gravado.
+                if pedido["status_e_financeiro"]:
+                    status_sql = "EXCLUDED.status"
+                else:
+                    status_sql = "vendas.status"
+                cur.execute(f"""
+                    INSERT INTO vendas
+                      (plataforma, produto, valor, moeda, status,
+                       cliente_nome, cliente_email,
+                       utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+                       fbclid, ad_id, order_created_at,
+                       order_id, payload_raw, criado_em, atualizado_em)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(),NOW())
+                    ON CONFLICT (plataforma, order_id)
+                      WHERE plataforma = 'yampi' AND order_id <> '' AND order_id IS NOT NULL
+                    DO UPDATE SET
+                      produto = COALESCE(NULLIF(EXCLUDED.produto, ''), vendas.produto),
+                      valor = EXCLUDED.valor,
+                      status = {status_sql},
+                      cliente_nome = COALESCE(NULLIF(EXCLUDED.cliente_nome, ''), vendas.cliente_nome),
+                      cliente_email = COALESCE(NULLIF(EXCLUDED.cliente_email, ''), vendas.cliente_email),
+                      utm_source = COALESCE(NULLIF(EXCLUDED.utm_source, ''), vendas.utm_source),
+                      utm_medium = COALESCE(NULLIF(EXCLUDED.utm_medium, ''), vendas.utm_medium),
+                      utm_campaign = COALESCE(NULLIF(EXCLUDED.utm_campaign, ''), vendas.utm_campaign),
+                      utm_content = COALESCE(NULLIF(EXCLUDED.utm_content, ''), vendas.utm_content),
+                      utm_term = COALESCE(NULLIF(EXCLUDED.utm_term, ''), vendas.utm_term),
+                      fbclid = COALESCE(NULLIF(EXCLUDED.fbclid, ''), vendas.fbclid),
+                      ad_id = COALESCE(NULLIF(EXCLUDED.ad_id, ''), vendas.ad_id),
+                      order_created_at = COALESCE(EXCLUDED.order_created_at, vendas.order_created_at),
+                      payload_raw = EXCLUDED.payload_raw,
+                      atualizado_em = NOW()
+                    RETURNING (xmax = 0) AS inserido
+                """, (
+                    "yampi", pedido["produto"], pedido["valor"], pedido["moeda"],
+                    pedido["status"],
+                    pedido["cliente_nome"], pedido["cliente_email"],
+                    pedido["utm_source"], pedido["utm_medium"], pedido["utm_campaign"],
+                    pedido["utm_content"], pedido["utm_term"],
+                    pedido["fbclid"], pedido["ad_id"], pedido["order_created_at"],
+                    pedido["order_id"], json.dumps(body, ensure_ascii=False),
+                ))
+                row = cur.fetchone()
+                inserido = bool(row["inserido"]) if row else True
+            conn.commit()
+
+        return jsonify({
+            "ok": True,
+            "acao": "criado" if inserido else "atualizado",
+            "order_id": pedido["order_id"],
+            "status": pedido["status"],
+        }), 200
+    except Exception as e:
+        app.logger.error(f"Erro webhook yampi: {e}")
+        return jsonify({"ok": False, "erro": str(e)}), 500
+
 # ── Health ────────────────────────────────────────────────────────────────────
 
 @app.route("/health")
@@ -273,6 +418,7 @@ def criar_link():
         ("utm_campaign", utm_campaign), ("utm_content", utm_content),
         ("utm_term", utm_term)
     ] if v]
+
     sep          = "&" if "?" in url_base else "?"
     url_completa = url_base + (sep + urlencode(params) if params else "")
 
@@ -345,6 +491,7 @@ def deletar_link(link_id):
     token = request.args.get("token", "")
     if token != DASHBOARD_TOKEN:
         abort(403)
+
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM links WHERE id=%s", (link_id,))
@@ -418,6 +565,25 @@ def dashboard():
                 if r.get("dia") and not isinstance(r["dia"], str):
                     r["dia"] = r["dia"].strftime("%Y-%m-%d")
 
+            # Fase 1 (novo, sem remover nada do que ja existia):
+            # vendas por status e campanha com todos os status.
+            cur.execute(f"""
+                SELECT status, COUNT(*) as qtd, SUM(valor) as total
+                FROM vendas WHERE status <> '' {filtro}
+                GROUP BY status ORDER BY total DESC
+            """)
+            por_status = [dict(r) for r in cur.fetchall()]
+
+            cur.execute(f"""
+                SELECT utm_campaign,
+                       COUNT(*) as qtd,
+                       SUM(CASE WHEN status='pago' THEN valor ELSE 0 END) as receita_paga,
+                       SUM(valor) as receita_total
+                FROM vendas WHERE utm_campaign!='' {filtro}
+                GROUP BY utm_campaign ORDER BY receita_paga DESC
+            """)
+            por_campanha_geral = [dict(r) for r in cur.fetchall()]
+
     return render_template_string(
         DASHBOARD_HTML,
         vendas=vendas,
@@ -426,6 +592,8 @@ def dashboard():
         por_criativo=por_criativo,
         resumo=resumo,
         por_dia=por_dia,
+        por_status=por_status,
+        por_campanha_geral=por_campanha_geral,
         periodo=periodo,
         token=token,
         base_url=BASE_URL
@@ -537,6 +705,12 @@ tr:last-child td{border-bottom:none}
 .td-muted{color:var(--muted);font-size:.78rem}
 .badge-fonte{display:inline-flex;align-items:center;gap:5px;background:var(--muted2);border-radius:6px;padding:2px 8px;font-size:.75rem}
 
+/* Fase 1: selo de status (pago, recusado, reembolsado...) */
+.status-badge{display:inline-flex;align-items:center;background:var(--muted2);border-radius:6px;padding:2px 8px;font-size:.75rem}
+.status-badge.pago{background:var(--green-dim);color:var(--green)}
+.status-badge.recusado,.status-badge.chargeback{background:#ff445522;color:var(--red)}
+.status-badge.reembolsado,.status-badge.cancelado{background:#f0c04022;color:#f0c040}
+
 /* criativos */
 .criativo-row{padding:10px 0;border-bottom:1px solid var(--muted2)}
 .criativo-row:last-child{border-bottom:none}
@@ -563,7 +737,6 @@ tr:last-child td{border-bottom:none}
 .preset-btn{padding:6px 14px;border-radius:20px;border:1px solid var(--border);background:transparent;color:var(--muted);font-size:.78rem;font-weight:500;cursor:pointer;transition:.15s;font-family:inherit}
 .preset-btn.sel{background:var(--green-dim);border-color:var(--green-mid);color:var(--green)}
 .preset-btn:hover:not(.sel){color:var(--text);border-color:var(--muted)}
-
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
 .form-grid.full{grid-template-columns:1fr}
 .finput{background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:10px 14px;color:var(--text);font-size:.84rem;font-family:inherit;width:100%;outline:none;transition:.15s}
@@ -571,11 +744,9 @@ tr:last-child td{border-bottom:none}
 .finput::placeholder{color:var(--muted)}
 .flabel{font-size:.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px}
 .fgroup{display:flex;flex-direction:column}
-
 .btn-criar{background:var(--green);color:#000;border:none;border-radius:10px;padding:12px 24px;font-size:.88rem;font-weight:700;cursor:pointer;font-family:inherit;transition:.15s;width:100%}
 .btn-criar:hover{background:#00dd77}
 .btn-criar:disabled{opacity:.5;cursor:not-allowed}
-
 .link-result{background:var(--card2);border:1px solid var(--green-mid);border-radius:12px;padding:16px;margin-top:14px;display:none}
 .link-result-row{display:flex;align-items:center;gap:10px;margin-bottom:8px}
 .link-short{font-size:1rem;font-weight:700;color:var(--green);word-break:break-all}
@@ -617,9 +788,13 @@ tr:last-child td{border-bottom:none}
   .funil{gap:4px}
   .funil-step{min-width:52px}
 }
+
 </style>
+
 </head>
+
 <body>
+
 <div class="wrap">
 
 <!-- TOPBAR -->
@@ -711,6 +886,42 @@ tr:last-child td{border-bottom:none}
         </td>
         <td class="td-muted">{{ r.qtd }}</td>
         <td class="td-green">R$ {{ "%.0f"|format(r.total) }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}<p class="empty">Sem dados ainda</p>{% endif %}
+  </div>
+</div>
+
+<!-- FASE 1: POR STATUS + POR CAMPANHA (TODOS OS STATUS) -->
+<div class="two-col">
+  <div class="scard">
+    <div class="card-header"><span class="card-title">Por Status</span></div>
+    {% if por_status %}
+    <table>
+      <tr><th>Status</th><th>Qtd</th><th>Receita</th></tr>
+      {% for r in por_status %}
+      <tr>
+        <td><span class="status-badge {{ r.status }}">{{ r.status }}</span></td>
+        <td class="td-muted">{{ r.qtd }}</td>
+        <td class="td-green">R$ {{ "%.0f"|format(r.total or 0) }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}<p class="empty">Sem dados ainda</p>{% endif %}
+  </div>
+
+  <div class="scard">
+    <div class="card-header"><span class="card-title">Por Campanha — todos os status</span></div>
+    {% if por_campanha_geral %}
+    <table>
+      <tr><th>Campanha</th><th>Qtd</th><th>Receita paga</th><th>Receita total</th></tr>
+      {% for r in por_campanha_geral %}
+      <tr>
+        <td style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ r.utm_campaign }}">{{ r.utm_campaign }}</td>
+        <td class="td-muted">{{ r.qtd }}</td>
+        <td class="td-green">R$ {{ "%.0f"|format(r.receita_paga or 0) }}</td>
+        <td class="td-muted">R$ {{ "%.0f"|format(r.receita_total or 0) }}</td>
       </tr>
       {% endfor %}
     </table>
@@ -940,13 +1151,11 @@ async function criarLink() {
     });
     const data = await r.json();
     if (!data.ok) throw new Error(data.erro || 'Erro desconhecido');
-
     document.getElementById('link-short-txt').textContent = data.short;
     document.getElementById('link-full-txt').textContent  = '↳ ' + data.url_completa;
     document.getElementById('link-result').style.display  = 'block';
     document.getElementById('btn-copy').textContent = '📋 Copiar';
     document.getElementById('btn-copy').classList.remove('ok');
-
     carregarLinks();
   } catch(e) {
     alert('Erro: ' + e.message);
@@ -973,19 +1182,16 @@ async function carregarLinks() {
   try {
     const r    = await fetch('/links/stats?token='+TOKEN);
     const rows = await r.json();
-
     if (!rows.length) {
       wrap.innerHTML = '<p class="empty">Nenhum link criado ainda. Use o formulário acima!</p>';
       return;
     }
-
     wrap.innerHTML = rows.map(row => {
       const nome   = row.nome || '/r/'+row.slug;
       const camp   = [row.utm_campaign, row.utm_content].filter(Boolean).join(' · ') || 'sem UTM';
       const src    = row.utm_source ? srcEmoji(row.utm_source)+' '+row.utm_source : '';
       const convTxt= row.cliques > 0
         ? `<span class="funil-pct conv-c">${row.conversao}%</span>` : '';
-
       return `
       <div class="link-row">
         <div class="link-header">
@@ -1016,7 +1222,6 @@ async function carregarLinks() {
         </div>
       </div>`;
     }).join('');
-
   } catch(e) {
     wrap.innerHTML = '<p class="empty">Erro ao carregar links</p>';
   }

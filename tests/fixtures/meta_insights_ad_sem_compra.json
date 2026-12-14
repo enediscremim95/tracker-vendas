@@ -1,0 +1,14 @@
+{
+  "date_start": "2026-12-13",
+  "date_stop": "2026-12-13",
+  "amount_spent": {"value": "20.33", "unit": "BRL"},
+  "impressions": "1178",
+  "clicks": "45",
+  "actions": [{"action_type": "link_click", "value": "45"}],
+  "id": "120252424329570267",
+  "name": "kit padrinho - carrossel",
+  "campaign_id": "120252424329550267",
+  "campaign_name": "CP - CBO - ECOMERCE - TOPO - kit padrinho",
+  "adset_id": "120252424329560267",
+  "adset_name": "01 -"
+}

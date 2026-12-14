@@ -80,14 +80,27 @@ def init_db():
                     cliques         BIGINT DEFAULT 0,
                     vendas_meta     INTEGER DEFAULT 0,
                     receita_meta    NUMERIC(12,2) DEFAULT 0,
+                    plataforma      TEXT NOT NULL DEFAULT 'meta',
+                    moeda           TEXT DEFAULT 'BRL',
+                    conversoes      INTEGER DEFAULT 0,
+                    valor_conversoes NUMERIC(12,2) DEFAULT 0,
                     criado_em       TIMESTAMP DEFAULT NOW(),
                     atualizado_em   TIMESTAMP DEFAULT NOW()
                 )
             """)
+            # Fase 2: colunas novas para bancos ja criados na fase 1.
+            cur.execute("ALTER TABLE ads_spend ADD COLUMN IF NOT EXISTS plataforma TEXT NOT NULL DEFAULT 'meta'")
+            cur.execute("ALTER TABLE ads_spend ADD COLUMN IF NOT EXISTS moeda TEXT DEFAULT 'BRL'")
+            cur.execute("ALTER TABLE ads_spend ADD COLUMN IF NOT EXISTS conversoes INTEGER DEFAULT 0")
+            cur.execute("ALTER TABLE ads_spend ADD COLUMN IF NOT EXISTS valor_conversoes NUMERIC(12,2) DEFAULT 0")
             cur.execute("""
                 CREATE UNIQUE INDEX IF NOT EXISTS ux_ads_spend_dia_anuncio
                 ON ads_spend (data, ad_account_id, ad_id)
                 WHERE ad_id <> '' AND ad_id IS NOT NULL
+            """)
+            cur.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_ads_spend_plataforma_dia_anuncio
+                ON ads_spend (plataforma, data, ad_account_id, ad_id)
             """)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS links (
@@ -509,6 +522,30 @@ def periodo_filtro(periodo):
         return "AND criado_em >= NOW() - INTERVAL '30 days'"
     return ""
 
+def periodo_filtro_data(periodo):
+    """Filtro de periodo para ads_spend (coluna data, nao criado_em)."""
+    if periodo == "hoje":
+        return "AND data = CURRENT_DATE"
+    elif periodo == "7d":
+        return "AND data >= CURRENT_DATE - INTERVAL '6 days'"
+    elif periodo == "30d":
+        return "AND data >= CURRENT_DATE - INTERVAL '29 days'"
+    return ""
+
+def _roas(receita, gasto):
+    try:
+        gasto = float(gasto or 0)
+        return (float(receita or 0) / gasto) if gasto > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+def _cpa(gasto, qtd):
+    try:
+        qtd = int(qtd or 0)
+        return (float(gasto or 0) / qtd) if qtd > 0 else None
+    except (TypeError, ValueError):
+        return None
+
 @app.route("/dashboard")
 def dashboard():
     token = request.args.get("token", "")
@@ -584,6 +621,72 @@ def dashboard():
             """)
             por_campanha_geral = [dict(r) for r in cur.fetchall()]
 
+            # Fase 2: gasto (ads_spend, Meta + Google) x receita checkout.
+            # Moeda nao e convertida: totais por plataforma+conta+moeda.
+            # Join com vendas: 1) ad_id exato, 2) utm_content = ad_id,
+            # 3) utm_campaign = nome da campanha (nivel campanha).
+            filtro_data = periodo_filtro_data(periodo)
+            cur.execute(f"""
+                SELECT plataforma, ad_account_id, ad_account_name, moeda,
+                       SUM(gasto) as gasto, SUM(impressoes) as impressoes,
+                       SUM(cliques) as cliques, SUM(vendas_meta) as vendas_meta,
+                       SUM(receita_meta) as receita_meta
+                FROM ads_spend WHERE 1=1 {filtro_data}
+                GROUP BY plataforma, ad_account_id, ad_account_name, moeda
+                ORDER BY gasto DESC
+            """)
+            por_conta_ads = [dict(r) for r in cur.fetchall()]
+
+            cur.execute(f"""
+                SELECT a.plataforma, a.campaign_name, a.moeda,
+                       SUM(a.gasto) as gasto, SUM(a.impressoes) as impressoes,
+                       SUM(a.cliques) as cliques, SUM(a.vendas_meta) as vendas_meta,
+                       SUM(a.receita_meta) as receita_meta,
+                       COALESCE(v.qtd_pagas, 0) as vendas_pagas,
+                       COALESCE(v.receita_paga, 0) as receita_paga
+                FROM ads_spend a
+                LEFT JOIN (
+                    SELECT utm_campaign, COUNT(*) as qtd_pagas,
+                           SUM(valor) as receita_paga
+                    FROM vendas WHERE status='pago' {filtro}
+                    GROUP BY utm_campaign
+                ) v ON v.utm_campaign = a.campaign_name
+                WHERE 1=1 {filtro_data}
+                GROUP BY a.plataforma, a.campaign_name, a.moeda,
+                         v.qtd_pagas, v.receita_paga
+                ORDER BY gasto DESC
+            """)
+            por_campanha_ads = [dict(r) for r in cur.fetchall()]
+            for r in por_campanha_ads:
+                r["roas"] = _roas(r.get("receita_paga"), r.get("gasto"))
+                r["cpa"] = _cpa(r.get("gasto"), r.get("vendas_pagas"))
+                r["divergencia"] = int(r.get("vendas_meta") or 0) - int(r.get("vendas_pagas") or 0)
+
+            cur.execute(f"""
+                SELECT a.plataforma, a.ad_id, a.ad_name, a.campaign_name, a.moeda,
+                       SUM(a.gasto) as gasto, SUM(a.impressoes) as impressoes,
+                       SUM(a.cliques) as cliques, SUM(a.vendas_meta) as vendas_meta,
+                       COALESCE(v.qtd_pagas, 0) as vendas_pagas,
+                       COALESCE(v.receita_paga, 0) as receita_paga
+                FROM ads_spend a
+                LEFT JOIN (
+                    SELECT COALESCE(NULLIF(ad_id, ''), utm_content) as chave,
+                           COUNT(*) as qtd_pagas, SUM(valor) as receita_paga
+                    FROM vendas WHERE status='pago' {filtro}
+                      AND (ad_id <> '' OR utm_content <> '')
+                    GROUP BY COALESCE(NULLIF(ad_id, ''), utm_content)
+                ) v ON v.chave = a.ad_id
+                WHERE 1=1 {filtro_data}
+                GROUP BY a.plataforma, a.ad_id, a.ad_name, a.campaign_name, a.moeda,
+                         v.qtd_pagas, v.receita_paga
+                ORDER BY gasto DESC LIMIT 20
+            """)
+            por_anuncio_ads = [dict(r) for r in cur.fetchall()]
+            for r in por_anuncio_ads:
+                r["roas"] = _roas(r.get("receita_paga"), r.get("gasto"))
+                r["cpa"] = _cpa(r.get("gasto"), r.get("vendas_pagas"))
+                r["divergencia"] = int(r.get("vendas_meta") or 0) - int(r.get("vendas_pagas") or 0)
+
     return render_template_string(
         DASHBOARD_HTML,
         vendas=vendas,
@@ -594,6 +697,9 @@ def dashboard():
         por_dia=por_dia,
         por_status=por_status,
         por_campanha_geral=por_campanha_geral,
+        por_conta_ads=por_conta_ads,
+        por_campanha_ads=por_campanha_ads,
+        por_anuncio_ads=por_anuncio_ads,
         periodo=periodo,
         token=token,
         base_url=BASE_URL
@@ -927,6 +1033,69 @@ tr:last-child td{border-bottom:none}
     </table>
     {% else %}<p class="empty">Sem dados ainda</p>{% endif %}
   </div>
+</div>
+
+<!-- FASE 2: GASTO META/GOOGLE X RECEITA CHECKOUT -->
+<div class="scard" style="margin-bottom:20px">
+  <div class="card-header"><span class="card-title">Gasto por conta — Meta e Google</span></div>
+  {% if por_conta_ads %}
+  <table>
+    <tr><th>Plataforma</th><th>Conta</th><th>Moeda</th><th>Gasto</th><th>Impressões</th><th>Cliques</th><th>Vendas Meta</th></tr>
+    {% for r in por_conta_ads %}
+    <tr>
+      <td>{{ r.plataforma }}</td>
+      <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ r.ad_account_name }}">{{ r.ad_account_name or r.ad_account_id }}</td>
+      <td class="td-muted">{{ r.moeda }}</td>
+      <td class="td-green">{{ "%.2f"|format(r.gasto or 0) }}</td>
+      <td class="td-muted">{{ r.impressoes or 0 }}</td>
+      <td class="td-muted">{{ r.cliques or 0 }}</td>
+      <td class="td-muted">{{ r.vendas_meta or 0 }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="empty">Sem gasto sincronizado ainda — rode sync_meta.py / sync_google.py</p>{% endif %}
+</div>
+
+<div class="scard" style="margin-bottom:20px">
+  <div class="card-header"><span class="card-title">Por campanha — gasto x receita do checkout</span></div>
+  {% if por_campanha_ads %}
+  <table>
+    <tr><th>Plataforma</th><th>Campanha</th><th>Gasto</th><th>Receita paga</th><th>ROAS</th><th>CPA</th><th>Vendas Meta / Checkout</th></tr>
+    {% for r in por_campanha_ads %}
+    <tr>
+      <td>{{ r.plataforma }}</td>
+      <td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ r.campaign_name }}">{{ r.campaign_name }}</td>
+      <td class="td-green">{{ "%.2f"|format(r.gasto or 0) }} {{ r.moeda }}</td>
+      <td class="td-green">R$ {{ "%.0f"|format(r.receita_paga or 0) }}</td>
+      <td class="td-muted">{% if r.roas is not none %}{{ "%.2f"|format(r.roas) }}x{% else %}—{% endif %}</td>
+      <td class="td-muted">{% if r.cpa is not none %}{{ "%.2f"|format(r.cpa) }}{% else %}—{% endif %}</td>
+      <td class="td-muted">{{ r.vendas_meta or 0 }} / {{ r.vendas_pagas or 0 }} ({{ r.divergencia }})</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="td-muted" style="margin-top:8px">ROAS = receita paga no checkout / gasto. CPA = gasto / vendas pagas. Divergência = vendas Meta − vendas checkout. Moeda não é convertida.</p>
+  {% else %}<p class="empty">Sem gasto sincronizado ainda</p>{% endif %}
+</div>
+
+<div class="scard" style="margin-bottom:20px">
+  <div class="card-header"><span class="card-title">Por anúncio — top 20 por gasto</span></div>
+  {% if por_anuncio_ads %}
+  <table>
+    <tr><th>Plataforma</th><th>Anúncio</th><th>Campanha</th><th>Gasto</th><th>Receita paga</th><th>ROAS</th><th>CPA</th><th>Vendas Meta / Checkout</th></tr>
+    {% for r in por_anuncio_ads %}
+    <tr>
+      <td>{{ r.plataforma }}</td>
+      <td style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ r.ad_name }} ({{ r.ad_id }})">{{ r.ad_name or r.ad_id }}</td>
+      <td style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ r.campaign_name }}">{{ r.campaign_name }}</td>
+      <td class="td-green">{{ "%.2f"|format(r.gasto or 0) }} {{ r.moeda }}</td>
+      <td class="td-green">R$ {{ "%.0f"|format(r.receita_paga or 0) }}</td>
+      <td class="td-muted">{% if r.roas is not none %}{{ "%.2f"|format(r.roas) }}x{% else %}—{% endif %}</td>
+      <td class="td-muted">{% if r.cpa is not none %}{{ "%.2f"|format(r.cpa) }}{% else %}—{% endif %}</td>
+      <td class="td-muted">{{ r.vendas_meta or 0 }} / {{ r.vendas_pagas or 0 }} ({{ r.divergencia }})</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="empty">Sem gasto sincronizado ainda</p>{% endif %}
 </div>
 
 <!-- CRIATIVOS -->

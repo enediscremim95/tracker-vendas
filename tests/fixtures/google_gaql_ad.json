@@ -1,0 +1,15 @@
+{
+  "campaign": {"id": "111222333", "name": "Sublimando - Search - Natal"},
+  "adGroup": {"id": "444555666", "name": "Grupo Natal"},
+  "adGroupAd": {"ad": {"id": "987654321", "name": "Anuncio Natal 01"}},
+  "customer": {"id": "1234567890", "descriptiveName": "Sublimando Google Ads"},
+  "metrics": {
+    "costMicros": "45670000",
+    "impressions": "1200",
+    "clicks": "55",
+    "conversions": "3",
+    "conversionsValue": "299.70"
+  },
+  "segments": {"date": "2026-12-12"},
+  "currency": "BRL"
+}

@@ -25,7 +25,7 @@ checkout que já entra por webhook (Yampi, Kiwify, TheMembers).
 | `sync_google.py` | Novo. Script separado de sync do Google (REST searchStream, GAQL). Somente leitura. |
 | `main.py` | `ads_spend` ganha `plataforma`, `moeda`, `conversoes`, `valor_conversoes` e índice único `(plataforma, data, ad_account_id, ad_id)`. Dashboard ganha Por Conta, Por Campanha (gasto x receita) e Por Anúncio (top 20), com ROAS, CPA e divergência. Nada do que existia foi removido. |
 | `config/meta_accounts.json` | Novo. As 55 contas verificadas em 14/12/2026, classificadas. Sem segredos. |
-| `.github/workflows/sync-ads.yml` | Novo. Sync diário 06h SP no GitHub Actions, sem VPS e sem Railway. |
+| `.github/workflows/sync-ads.yml` | **Não entrou no PR:** o GitHub App não tem permissão para enviar arquivos de workflow (403). O arquivo está em `~/workspace/tracker-fase2/sync-ads.yml` para revisão e precisa ser adicionado manualmente via web do GitHub, em `.github/workflows/sync-ads.yml`, depois do merge. |
 | `tests/test_fase2_sync.py` | Novo. 9 testes unitários de `ads_common`. |
 | `tests/fixtures/meta_insights_ad*.json`, `google_gaql_ad.json` | Novos. Fixtures baseadas em linhas reais do Meta (conta Sublimando PR, 12-13/12/2026) e em GAQL padrão do Google. |
 | `tests/integration_fase2.py` | Novo. Teste de integração com Postgres de teste. |
@@ -226,7 +226,7 @@ e confere o dashboard. Resultado nesta entrega: **tudo passou**
 
 ## Agendamento (sem VPS)
 
-`.github/workflows/sync-ads.yml`: todo dia às 06h de São Paulo
+Arquivo `sync-ads.yml` (adicionar manualmente após o merge, ver tabela acima): todo dia às 06h de São Paulo
 (cron `0 9 * * *` UTC) e com disparo manual. O job do Google só
 roda se `GADS_REFRESH_TOKEN` estiver configurado. Secrets no
 repositório, nunca no código. Alternativa: cron no Railway, se

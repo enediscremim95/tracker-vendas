@@ -1,0 +1,21 @@
+{
+  "date_start": "2026-12-12",
+  "date_stop": "2026-12-12",
+  "amount_spent": {"value": "23.25", "unit": "BRL", "formatted": "R$23.25"},
+  "impressions": "1819",
+  "clicks": "40",
+  "actions": [
+    {"action_type": "link_click", "value": "40"},
+    {"action_type": "omni_purchase", "value": "2"},
+    {"action_type": "offsite_conversion.fb_pixel_purchase", "value": "2"}
+  ],
+  "action_values": [
+    {"action_type": "omni_purchase", "value": "199.90"}
+  ],
+  "id": "120252424329570267",
+  "name": "kit padrinho - carrossel",
+  "campaign_id": "120252424329550267",
+  "campaign_name": "CP - CBO - ECOMERCE - TOPO - kit padrinho",
+  "adset_id": "120252424329560267",
+  "adset_name": "01 -"
+}

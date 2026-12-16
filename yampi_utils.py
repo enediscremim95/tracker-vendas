@@ -137,10 +137,14 @@ def extract_utms_yampi(resource):
         or meta.get("fbc")
         or ""
     )
+    # fbp: id do navegador (cookie _fbp). Tambem nao confirmado no
+    # payload oficial; procura em metadata e em campo direto.
+    fbp = resource.get("fbp") or meta.get("fbp") or meta.get("_fbp") or ""
     ad_id = resource.get("ad_id") or meta.get("ad_id") or ""
     return {
         **utms,
         "fbclid": str(fbclid) if fbclid is not None else "",
+        "fbp": str(fbp) if fbp is not None else "",
         "ad_id": str(ad_id) if ad_id is not None else "",
         "metadata": meta,
     }
@@ -257,7 +261,8 @@ def parse_yampi_order(body):
     body: JSON completo do webhook.
     Retorna dict com order_id, produto, valor (reais, sem /100),
     status, status_e_financeiro, cliente_nome, cliente_email,
-    utms, fbclid, ad_id, order_created_at, event.
+    cliente_telefone, utms, fbclid, fbp, ad_id, order_created_at,
+    event.
     Levanta ValueError se nao houver order_id, ou se for
     cart.reminder (que nao e pedido; quem chama deve ignorar
     sem gravar nada e responder 200).
@@ -325,6 +330,23 @@ def parse_yampi_order(body):
         or ""
     )
     cliente_email = cliente.get("email") or ""
+    # Telefone: a Yampi manda phone como objeto {full_number,
+    # formated_number, number, area_code}. O CAPI usa o telefone
+    # (com hash SHA256) como dado de correspondencia, por isso o
+    # parse devolve o numero completo quando existir.
+    telefone_obj = cliente.get("phone") or {}
+    if isinstance(telefone_obj, dict):
+        cliente_telefone = (
+            telefone_obj.get("full_number")
+            or telefone_obj.get("formated_number")
+            or telefone_obj.get("number")
+            or ""
+        )
+    elif isinstance(telefone_obj, str):
+        cliente_telefone = telefone_obj
+    else:
+        cliente_telefone = ""
+    cliente_telefone = str(cliente_telefone or "")
 
     utms = extract_utms_yampi(resource)
     status, status_e_financeiro = map_yampi_status(event, resource)
@@ -340,12 +362,14 @@ def parse_yampi_order(body):
         "status_e_financeiro": status_e_financeiro,
         "cliente_nome": cliente_nome,
         "cliente_email": cliente_email,
+        "cliente_telefone": cliente_telefone,
         "utm_source": utms["utm_source"],
         "utm_medium": utms["utm_medium"],
         "utm_campaign": utms["utm_campaign"],
         "utm_content": utms["utm_content"],
         "utm_term": utms["utm_term"],
         "fbclid": utms["fbclid"],
+        "fbp": utms["fbp"],
         "ad_id": utms["ad_id"],
         "order_created_at": parse_yampi_datetime(resource.get("created_at")),
     }

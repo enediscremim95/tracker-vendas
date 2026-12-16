@@ -8,6 +8,9 @@ from psycopg2.extras import RealDictCursor
 # Logica pura da Yampi (sem Flask e sem banco) fica em yampi_utils.py,
 # para dar para testar sem subir o app. Ver docs/fase1-yampi.md.
 from yampi_utils import parse_yampi_order, verify_yampi_signature
+# Fase 3 (CAPI): envio de Purchase para o Meta quando o pedido e pago.
+# capi.py nao importa o main.py, entao nao ha import circular.
+import capi as capi_modulo
 
 app = Flask(__name__)
 DATABASE_URL    = os.environ.get("DATABASE_URL", "")
@@ -51,6 +54,12 @@ def init_db():
             cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS ad_id TEXT")
             cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS order_created_at TIMESTAMP")
             cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS atualizado_em TIMESTAMP")
+            # Fase 3 (CAPI): fbp (id do navegador) e telefone do cliente,
+            # usados como dados de correspondencia do evento Purchase.
+            cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS fbp TEXT")
+            cur.execute("ALTER TABLE vendas ADD COLUMN IF NOT EXISTS cliente_telefone TEXT")
+            # Fase 3: auditoria/idempotencia do CAPI (um Purchase por pedido).
+            capi_modulo.ensure_capi_table(cur)
             # Upsert da Yampi: um pedido, uma linha. O indice parcial
             # so vale para plataforma='yampi', entao nao quebra as
             # linhas antigas de kiwify/themembers, que podem ter
@@ -339,11 +348,11 @@ def webhook_yampi():
                 cur.execute(f"""
                     INSERT INTO vendas
                       (plataforma, produto, valor, moeda, status,
-                       cliente_nome, cliente_email,
+                       cliente_nome, cliente_email, cliente_telefone,
                        utm_source, utm_medium, utm_campaign, utm_content, utm_term,
-                       fbclid, ad_id, order_created_at,
+                       fbclid, fbp, ad_id, order_created_at,
                        order_id, payload_raw, criado_em, atualizado_em)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(),NOW())
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW(),NOW())
                     ON CONFLICT (plataforma, order_id)
                       WHERE plataforma = 'yampi' AND order_id <> '' AND order_id IS NOT NULL
                     DO UPDATE SET
@@ -352,12 +361,14 @@ def webhook_yampi():
                       status = {status_sql},
                       cliente_nome = COALESCE(NULLIF(EXCLUDED.cliente_nome, ''), vendas.cliente_nome),
                       cliente_email = COALESCE(NULLIF(EXCLUDED.cliente_email, ''), vendas.cliente_email),
+                      cliente_telefone = COALESCE(NULLIF(EXCLUDED.cliente_telefone, ''), vendas.cliente_telefone),
                       utm_source = COALESCE(NULLIF(EXCLUDED.utm_source, ''), vendas.utm_source),
                       utm_medium = COALESCE(NULLIF(EXCLUDED.utm_medium, ''), vendas.utm_medium),
                       utm_campaign = COALESCE(NULLIF(EXCLUDED.utm_campaign, ''), vendas.utm_campaign),
                       utm_content = COALESCE(NULLIF(EXCLUDED.utm_content, ''), vendas.utm_content),
                       utm_term = COALESCE(NULLIF(EXCLUDED.utm_term, ''), vendas.utm_term),
                       fbclid = COALESCE(NULLIF(EXCLUDED.fbclid, ''), vendas.fbclid),
+                      fbp = COALESCE(NULLIF(EXCLUDED.fbp, ''), vendas.fbp),
                       ad_id = COALESCE(NULLIF(EXCLUDED.ad_id, ''), vendas.ad_id),
                       order_created_at = COALESCE(EXCLUDED.order_created_at, vendas.order_created_at),
                       payload_raw = EXCLUDED.payload_raw,
@@ -366,22 +377,55 @@ def webhook_yampi():
                 """, (
                     "yampi", pedido["produto"], pedido["valor"], pedido["moeda"],
                     pedido["status"],
-                    pedido["cliente_nome"], pedido["cliente_email"],
+                    pedido["cliente_nome"], pedido["cliente_email"], pedido["cliente_telefone"],
                     pedido["utm_source"], pedido["utm_medium"], pedido["utm_campaign"],
                     pedido["utm_content"], pedido["utm_term"],
-                    pedido["fbclid"], pedido["ad_id"], pedido["order_created_at"],
+                    pedido["fbclid"], pedido["fbp"], pedido["ad_id"], pedido["order_created_at"],
                     pedido["order_id"], json.dumps(body, ensure_ascii=False),
                 ))
                 row = cur.fetchone()
                 inserido = bool(row["inserido"]) if row else True
             conn.commit()
 
-        return jsonify({
+        # Fase 3 (CAPI): pedido pago -> dispara Purchase para o Meta.
+        # Usa a linha ja mesclada no banco (fbclid pode ter vindo do
+        # evento order.created, nao do order.paid). Falha do CAPI
+        # NUNCA quebra o webhook: registra o erro e responde 200
+        # com a venda salva. Sem token/dataset configurado, o envio
+        # fica desabilitado e nada e enviado.
+        capi_status = None
+        if pedido["status"] == "pago":
+            try:
+                with get_db() as conn_capi:
+                    with conn_capi.cursor() as cur:
+                        cur.execute(
+                            "SELECT * FROM vendas WHERE plataforma='yampi' AND order_id=%s",
+                            (pedido["order_id"],),
+                        )
+                        linha = cur.fetchone()
+                    venda_capi = dict(linha) if linha else dict(pedido, plataforma="yampi")
+                    resultado_capi = capi_modulo.process_purchase(conn_capi, venda_capi)
+                capi_status = resultado_capi.get("status")
+                if resultado_capi.get("status") == "erro":
+                    app.logger.error(
+                        "CAPI erro order_id=%s: %s",
+                        pedido["order_id"], resultado_capi.get("motivo"),
+                    )
+            except Exception as e:
+                # Erro de banco no CAPI nao pode derrubar a venda,
+                # que ja foi salva e confirmada acima.
+                app.logger.error(f"CAPI excecao order_id={pedido['order_id']}: {e}")
+                capi_status = "erro"
+
+        resposta = {
             "ok": True,
             "acao": "criado" if inserido else "atualizado",
             "order_id": pedido["order_id"],
             "status": pedido["status"],
-        }), 200
+        }
+        if capi_status is not None:
+            resposta["capi"] = capi_status
+        return jsonify(resposta), 200
     except Exception as e:
         app.logger.error(f"Erro webhook yampi: {e}")
         return jsonify({"ok": False, "erro": str(e)}), 500

@@ -98,10 +98,12 @@ try:
     n_google = c.fetchone()[0]
     check("1 linha Google", n_google == 1, f"google={n_google}")
 
-    # 6. Vendas de teste: 1 paga ligada a campanha/anuncio do Meta
+    # 6. Vendas de teste: 1 paga ligada a campanha/anuncio do Meta.
+    # Padrao novo da Sublimando (16/12/2026): utm_content e o NOME do
+    # anuncio e o ID vai no utm_term.
     c.execute(
-        "INSERT INTO vendas (plataforma, produto, valor, status, cliente_email, utm_source, utm_medium, utm_campaign, utm_content, ad_id, order_id, criado_em) "
-        "VALUES ('yampi','Kit Padrinho',199.90,'pago','teste@exemplo.com','facebook','cpc','CP - CBO - ECOMERCE - TOPO - kit padrinho','120252424329570267','120252424329570267','TEST-F2-001', NOW())"
+        "INSERT INTO vendas (plataforma, produto, valor, status, cliente_email, utm_source, utm_medium, utm_campaign, utm_content, utm_term, ad_id, order_id, criado_em) "
+        "VALUES ('yampi','Kit Padrinho',199.90,'pago','teste@exemplo.com','facebook','cpc','CP - CBO - ECOMERCE - TOPO - kit padrinho','kit-padrinho-video-01','120252424329570267','120252424329570267','TEST-F2-001', NOW())"
     )
     db.commit()
 

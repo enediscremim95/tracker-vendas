@@ -92,6 +92,49 @@ class TestCalculos(unittest.TestCase):
         self.assertIn(("ad_id", "120"), keys)
         self.assertIn(("utm_campaign", "Campanha X"), keys)
 
+    def test_join_keys_padrao_novo_utm_term_e_ad_id(self):
+        # Padrao novo da Sublimando (16/12/2026): utm_content e o NOME
+        # do anuncio e utm_term e o ID. O join por anuncio usa o
+        # utm_term; o nome nao vira chave de anuncio.
+        keys = join_key_venda({
+            "utm_content": "kit-padrinho-video-01",
+            "utm_term": "120252424329570267",
+            "utm_campaign": "CP - CBO - ECOMERCE - TOPO - kit padrinho",
+        })
+        self.assertIn(("utm_term", "120252424329570267"), keys)
+        self.assertIn(("utm_campaign", "CP - CBO - ECOMERCE - TOPO - kit padrinho"), keys)
+        self.assertNotIn(("utm_content", "kit-padrinho-video-01"), keys)
+
+    def test_join_keys_fallback_utm_content_numerico(self):
+        # Anuncio antigo, ainda com utm_content={{ad.id}}: o numero
+        # continua ligando a venda ao anuncio.
+        keys = join_key_venda({
+            "utm_content": "120252424329570267",
+            "utm_term": "",
+            "utm_campaign": "Campanha X",
+        })
+        self.assertIn(("utm_content", "120252424329570267"), keys)
+
+    def test_join_keys_utm_term_nao_numerico_nao_vira_ad_id(self):
+        # utm_term antigo (publico/palavra-chave) nao e ID de anuncio.
+        keys = join_key_venda({
+            "utm_content": "kit-padrinho-video-01",
+            "utm_term": "publico-lookalike",
+            "utm_campaign": "Campanha X",
+        })
+        self.assertNotIn(("utm_term", "publico-lookalike"), keys)
+        self.assertNotIn(("utm_content", "kit-padrinho-video-01"), keys)
+        self.assertIn(("utm_campaign", "Campanha X"), keys)
+
+    def test_join_keys_ad_id_direto_tem_prioridade(self):
+        keys = join_key_venda({
+            "ad_id": "120252424329570267",
+            "utm_content": "kit-padrinho-video-01",
+            "utm_term": "120252424329570267",
+            "utm_campaign": "Campanha X",
+        })
+        self.assertEqual(keys[0], ("ad_id", "120252424329570267"))
+
 
 if __name__ == "__main__":
     unittest.main()

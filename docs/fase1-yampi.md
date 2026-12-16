@@ -137,20 +137,27 @@ coluna em tabela que já existe):
 ## Padrão de UTM para os anúncios da Sublimando (fase 1 e 2)
 
 Usar nas URLs da loja / do checkout da Sublimando, em todos os
-anúncios do Meta:
+anúncios do Meta. Padrão definitivo, definido em 16/12/2026:
+
+`utm_source=facebook&utm_medium=cpc&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{ad.id}}`
 
 - `utm_source=facebook` (ou `instagram`, conforme o posicionamento)
 - `utm_medium=cpc`
 - `utm_campaign=<nome exato da campanha no Meta>` — é por ele que
   o dashboard agrupa e que a fase 2 vai juntar com o gasto.
-- `utm_content=<ID ou nome do anúncio/criativo>` — é por ele que
-  o dashboard mostra o top 10 de criativos.
-- `utm_term=<público ou palavra-chave, opcional>`
+- `utm_content={{ad.name}}` — o NOME do anúncio/criativo, nunca o
+  ID. É por ele que o dashboard mostra o top 10 de criativos, e é
+  dele que a página da Sublimando lê a primeira palavra para
+  montar as frases do botão do WhatsApp, da origem do lead no CRM
+  e do pixel. Se chegar número no utm_content, nada casa e tudo
+  cai na mensagem geral. NUNCA trocar utm_content para {{ad.id}}.
+- `utm_term={{ad.id}}` — o ID do anúncio. É por ele que o tracker
+  liga a venda ao anúncio (join por anúncio), com fallback para
+  utm_content numérico só em anúncios antigos que ainda usam
+  utm_content={{ad.id}}.
 
 Para ligar a venda ao anúncio com certeza, mesmo sem `fbclid`,
-o ideal é `utm_content` com o ID do anúncio (ex.:
-`utm_content=120212345678901234`). O nome do criativo também
-funciona, mas muda se o anúncio for renomeado.
+o ID vai no `utm_term` (ex.: `utm_term=120212345678901234`).
 
 Se a Sublimando quiser `fbclid`, é preciso passar
 `metadata[fbclid]` no link de checkout (a Yampi só aceita
@@ -194,9 +201,9 @@ Junção com `vendas` na fase 2: por dia (`ads_spend.data` =
 `vendas.criado_em::date`, ou melhor, `order_created_at::date`)
 e por campanha/anúncio (`ads_spend.campaign_name` =
 `vendas.utm_campaign` e `ads_spend.ad_id` = `vendas.ad_id` ou
-`utm_content`). Por isso o padrão de UTM acima importa: se
-`utm_campaign` não for o nome exato da campanha, a junção não
-acha a venda.
+`utm_term` numérico, com fallback para `utm_content` numérico).
+Por isso o padrão de UTM acima importa: se `utm_campaign` não
+for o nome exato da campanha, a junção não acha a venda.
 
 **Não implementado nesta fase:** sincronização do Meta Ads
 (leitura de gasto/impressões/cliques por campanha/anúncio e

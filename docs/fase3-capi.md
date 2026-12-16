@@ -138,8 +138,10 @@ Rodar a partir da raiz do repo, com o venv do tracker-test:
 
 Resultado:
 
-- **Unitários: 58 testes, todos passando.** 17 da fase 1 (webhook Yampi),
-  9 da fase 2 (sync Meta/Google) e 32 novos da fase 3 (`tests/test_capi.py`).
+- **Unitários: 66 testes, todos passando.** 21 da fase 1 (webhook Yampi),
+  13 da fase 2 (sync Meta/Google) e 32 novos da fase 3 (`tests/test_capi.py`).
+  Fase 1 e 2 ganharam 4 testes cada em 16/12/2026, na atualização para o
+  padrão novo de UTM da Sublimando (utm_term={{ad.id}}, utm_content={{ad.name}}).
   O envio HTTP é mockado com um `urlopen` falso; nenhum teste chama
   `graph.facebook.com`.
 - **Integração fase 3: 30 checks, todos passando.** Postgres de teste

@@ -97,6 +97,60 @@ class TestUtmsEMetadata(unittest.TestCase):
         self.assertEqual(utms["utm_campaign"], "campanha-meta")
         self.assertEqual(utms["utm_content"], "criativo-9")
 
+    def test_ad_id_vem_do_utm_term_no_padrao_novo(self):
+        # Padrao novo da Sublimando (16/12/2026): utm_content e o NOME
+        # do anuncio e utm_term e o ID. O ad_id sai do utm_term e o
+        # nome continua intacto no utm_content.
+        resource = {
+            "utm_source": "facebook",
+            "utm_medium": "cpc",
+            "utm_campaign": "CP - CBO - ECOMERCE - TOPO - kit padrinho",
+            "utm_content": "kit-padrinho-video-01",
+            "utm_term": "120252424329570267",
+        }
+        utms = extract_utms_yampi(resource)
+        self.assertEqual(utms["ad_id"], "120252424329570267")
+        self.assertEqual(utms["utm_content"], "kit-padrinho-video-01")
+        self.assertEqual(utms["utm_term"], "120252424329570267")
+
+    def test_ad_id_fallback_utm_content_numerico(self):
+        # Anuncio antigo, ainda com utm_content={{ad.id}}: o numero
+        # continua virando ad_id.
+        resource = {
+            "utm_content": "120252424329570267",
+            "utm_term": "",
+        }
+        self.assertEqual(
+            extract_utms_yampi(resource)["ad_id"], "120252424329570267"
+        )
+
+    def test_ad_id_nao_vem_de_nome_nem_de_publico(self):
+        # utm_content com nome e utm_term com publico: nenhum dos dois
+        # e ID de anuncio, entao ad_id fica vazio.
+        resource = {
+            "utm_content": "kit-padrinho-video-01",
+            "utm_term": "publico-lookalike",
+        }
+        self.assertEqual(extract_utms_yampi(resource)["ad_id"], "")
+
+    def test_parse_pedido_padrao_novo_traz_ad_id_e_nome(self):
+        pedido = parse_yampi_order({
+            "event": "order.paid",
+            "resource": {
+                "number": "999",
+                "value_total": 199.90,
+                "utm_source": "facebook",
+                "utm_medium": "cpc",
+                "utm_campaign": "CP - CBO - ECOMERCE - TOPO - kit padrinho",
+                "utm_content": "kit-padrinho-video-01",
+                "utm_term": "120252424329570267",
+                "status": {"data": {"alias": "paid"}},
+            },
+        })
+        self.assertEqual(pedido["ad_id"], "120252424329570267")
+        self.assertEqual(pedido["utm_content"], "kit-padrinho-video-01")
+        self.assertEqual(pedido["utm_term"], "120252424329570267")
+
     def test_metadata_dict_e_lista(self):
         self.assertEqual(
             metadata_to_dict({"utm_source": "facebook"}),

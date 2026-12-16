@@ -181,8 +181,9 @@ período já existente (hoje / 7d / 30d / tudo):
   vendas_checkout`). O join com vendas é por
   `utm_campaign = campaign_name`.
 - **Por anúncio — top 20 por gasto:** mesmo cálculo, com join
-  por `ad_id` exato, ou `utm_content = ad_id` quando a venda
-  não tem `ad_id`.
+  por `ad_id` exato, ou `utm_term` numérico (= ad_id no padrão
+  novo) quando a venda não tem `ad_id`, com fallback para
+  `utm_content` numérico (anúncios antigos).
 
 Regras que o dashboard segue: moeda não é convertida (totais
 só fazem sentido dentro da mesma moeda); ROAS e CPA ficam em
@@ -192,15 +193,22 @@ o Meta atribuiu vendas que o checkout ainda não confirmou).
 
 ## Padrão de UTM (vale para Meta e Google)
 
+Padrão definitivo da Sublimando, definido em 16/12/2026:
+
+`utm_source=facebook&utm_medium=cpc&utm_campaign={{campaign.name}}&utm_content={{ad.name}}&utm_term={{ad.id}}`
+
 - `utm_source=facebook` ou `google`, conforme a plataforma.
 - `utm_medium=cpc`.
 - `utm_campaign=<nome exato da campanha>` — é por ele que o
   dashboard junta gasto e receita no nível de campanha.
-- `utm_content=<ID do anúncio>` — é por ele que o dashboard
-  junta no nível de anúncio. O nome do anúncio também funciona,
-  mas muda se o anúncio for renomeado; o ID não muda.
-- `utm_term=<público ou palavra-chave, opcional>`.
-- Para o Google, o `utm_content` com o ID do anúncio precisa
+- `utm_content={{ad.name}}` — o NOME do anúncio, nunca o ID. A
+  página da Sublimando lê o nome para montar as frases do botão
+  do WhatsApp, da origem do lead no CRM e do pixel; se chegar
+  número, tudo cai na mensagem geral. NUNCA trocar para {{ad.id}}.
+- `utm_term={{ad.id}}` — o ID do anúncio. É por ele que o
+  dashboard junta no nível de anúncio. Anúncios antigos com
+  `utm_content` numérico continuam ligando pelo fallback.
+- Para o Google, o `utm_term` com o ID do anúncio precisa
   estar na URL final ou no modelo de acompanhamento da conta.
   Sem isso, o join cai para o nível de campanha, que continua
   funcionando, mas sem detalhe por anúncio.
@@ -211,7 +219,7 @@ Pré-requisito: banco Postgres de teste, nunca o Neon de produção.
 
 ```bash
 python3 -m unittest discover -s tests -v
-# 26 testes: 17 da fase 1 + 9 da fase 2. Todos precisam passar.
+# 34 testes: 21 da fase 1 + 13 da fase 2. Todos precisam passar.
 
 # Sync Meta em teste, sem rede do Meta (fetch mockado no teste
 # de integração) e sem gravar em produção:

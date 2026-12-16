@@ -116,6 +116,12 @@ def metadata_to_dict(metadata):
     return result
 
 
+def _is_numeric_id(value):
+    """True quando o valor e um ID de anuncio (so digitos)."""
+    text = str(value or "").strip()
+    return bool(text) and text.isdigit()
+
+
 def extract_utms_yampi(resource):
     """Extrai UTMs (e fbclid/ad_id, se existirem) de um resource Yampi.
 
@@ -124,6 +130,12 @@ def extract_utms_yampi(resource):
     2. Chaves utm_* dentro de metadata (lista ou dict).
     3. fbclid/fbc/fbp/ad_id so de metadata ou de campo direto,
        quando existirem. NAO CONFIRMADO no payload oficial.
+    4. ad_id, quando nao vier direto: utm_term numerico primeiro
+       (padrao novo da Sublimando, 16/12/2026: utm_term={{ad.id}}),
+       e so como fallback utm_content numerico (anuncios antigos
+       com utm_content={{ad.id}}). utm_content com o nome do
+       anuncio NAO vira ad_id: a pagina da Sublimando precisa do
+       nome ali para as frases do WhatsApp/CRM/pixel.
     """
     resource = resource or {}
     meta = metadata_to_dict(resource.get("metadata"))
@@ -141,6 +153,11 @@ def extract_utms_yampi(resource):
     # payload oficial; procura em metadata e em campo direto.
     fbp = resource.get("fbp") or meta.get("fbp") or meta.get("_fbp") or ""
     ad_id = resource.get("ad_id") or meta.get("ad_id") or ""
+    ad_id = str(ad_id).strip() if ad_id is not None else ""
+    if not ad_id and _is_numeric_id(utms["utm_term"]):
+        ad_id = utms["utm_term"].strip()
+    if not ad_id and _is_numeric_id(utms["utm_content"]):
+        ad_id = utms["utm_content"].strip()
     return {
         **utms,
         "fbclid": str(fbclid) if fbclid is not None else "",

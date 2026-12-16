@@ -180,17 +180,39 @@ def divergencia(vendas_meta, vendas_pagas):
     return _to_int(vendas_meta) - _to_int(vendas_pagas)
 
 
+def _is_ad_id(value):
+    """True quando o valor e um ID de anuncio (so digitos).
+
+    IDs de anuncio do Meta e do Google sao numericos. Um utm_content
+    com o nome do anuncio ("kit-padrinho-video-01") nao e ID, e um
+    utm_term com publico/palavra-chave tambem nao.
+    """
+    text = str(value or "").strip()
+    return bool(text) and text.isdigit()
+
+
 def join_key_venda(venda):
     """Chaves de ligacao de uma venda (tabela vendas) com ads_spend.
 
-    Ordem: (1) ad_id exato, (2) utm_content = ad_id, (3) utm_campaign
-    = nome da campanha. Retorna lista de (tipo, valor).
+    Padrao de UTM da Sublimando (definido em 16/12/2026, definitivo):
+    utm_content={{ad.name}} (nome do anuncio, NUNCA o ID) e
+    utm_term={{ad.id}} (ID do anuncio). A pagina da Sublimando le o
+    nome do anuncio no utm_content para montar as frases do botao do
+    WhatsApp, da origem do lead no CRM e do pixel; se chegar numero
+    no utm_content, tudo cai na mensagem geral.
+
+    Ordem: (1) ad_id exato, (2) utm_term numerico (= ad_id no padrao
+    novo), (3) utm_content numerico (fallback para anuncios antigos
+    que ainda usam utm_content={{ad.id}}), (4) utm_campaign = nome
+    da campanha. Retorna lista de (tipo, valor).
     """
     keys = []
     if venda.get("ad_id"):
         keys.append(("ad_id", str(venda["ad_id"])))
-    if venda.get("utm_content"):
-        keys.append(("utm_content", str(venda["utm_content"])))
+    if _is_ad_id(venda.get("utm_term")):
+        keys.append(("utm_term", str(venda["utm_term"]).strip()))
+    if _is_ad_id(venda.get("utm_content")):
+        keys.append(("utm_content", str(venda["utm_content"]).strip()))
     if venda.get("utm_campaign"):
         keys.append(("utm_campaign", str(venda["utm_campaign"])))
     return keys

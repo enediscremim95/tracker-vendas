@@ -667,8 +667,11 @@ def dashboard():
 
             # Fase 2: gasto (ads_spend, Meta + Google) x receita checkout.
             # Moeda nao e convertida: totais por plataforma+conta+moeda.
-            # Join com vendas: 1) ad_id exato, 2) utm_content = ad_id,
-            # 3) utm_campaign = nome da campanha (nivel campanha).
+            # Join com vendas: 1) ad_id exato, 2) utm_term numerico
+            # (= ad_id no padrao novo da Sublimando, 16/12/2026:
+            # utm_content={{ad.name}}, utm_term={{ad.id}}),
+            # 3) utm_content numerico (fallback p/ anuncios antigos),
+            # 4) utm_campaign = nome da campanha (nivel campanha).
             filtro_data = periodo_filtro_data(periodo)
             cur.execute(f"""
                 SELECT plataforma, ad_account_id, ad_account_name, moeda,
@@ -714,11 +717,20 @@ def dashboard():
                        COALESCE(v.receita_paga, 0) as receita_paga
                 FROM ads_spend a
                 LEFT JOIN (
-                    SELECT COALESCE(NULLIF(ad_id, ''), utm_content) as chave,
+                    SELECT CASE
+                             WHEN NULLIF(ad_id, '') IS NOT NULL THEN ad_id
+                             WHEN utm_term ~ '^[0-9]+$' THEN utm_term
+                             WHEN utm_content ~ '^[0-9]+$' THEN utm_content
+                           END as chave,
                            COUNT(*) as qtd_pagas, SUM(valor) as receita_paga
                     FROM vendas WHERE status='pago' {filtro}
-                      AND (ad_id <> '' OR utm_content <> '')
-                    GROUP BY COALESCE(NULLIF(ad_id, ''), utm_content)
+                      AND (ad_id <> '' OR utm_term ~ '^[0-9]+$'
+                           OR utm_content ~ '^[0-9]+$')
+                    GROUP BY CASE
+                               WHEN NULLIF(ad_id, '') IS NOT NULL THEN ad_id
+                               WHEN utm_term ~ '^[0-9]+$' THEN utm_term
+                               WHEN utm_content ~ '^[0-9]+$' THEN utm_content
+                             END
                 ) v ON v.chave = a.ad_id
                 WHERE 1=1 {filtro_data}
                 GROUP BY a.plataforma, a.ad_id, a.ad_name, a.campaign_name, a.moeda,
